@@ -1,0 +1,115 @@
+name: RDP Ultra Fluido
+on:
+  workflow_dispatch:
+
+jobs:
+  secure-rdp:
+    runs-on: windows-latest
+    timeout-minutes: 360
+    steps:
+      - name: Otimizacao Extrema do Windows e Audio
+        run: |
+          # 1. Plano de energia de Alto Desempenho
+          powercfg -setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c
+
+          # 2. Prioridade de CPU para programas em primeiro plano
+          Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\PriorityControl" -Name "Win32PrioritySeparation" -Value 38 -Force
+
+          # 3. Desativar Windows Defender e SmartScreen (remove lentidao no Chrome)
+          Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction SilentlyContinue
+          New-Item -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\System" -Force | Out-Null
+          Set-ItemProperty -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\System" -Name "EnableSmartScreen" -Value 0 -Force
+
+          # 4. Desativar efeitos visuais, sombras e animacoes
+          Set-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects" -Name "VisualFXSetting" -Value 2 -Force
+
+          # 5. Ativar Servico de Audio do Windows (para Spotify e TikTok)
+          Set-Service -Name "Audiosrv" -StartupType Automatic
+          Start-Service -Name "Audiosrv"
+          Set-Service -Name "AudioEndpointBuilder" -StartupType Automatic
+          Start-Service -Name "AudioEndpointBuilder"
+
+          # 6. Desativar servicos pesados inuteis
+          $services = @("SysMain", "WSearch", "DiagTrack", "MapsBroker", "Spooler", "WaaSMedicSvc", "UsoSvc", "BITS")
+          foreach ($svc in $services) {
+            Stop-Service -Name $svc -Force -ErrorAction SilentlyContinue
+            Set-Service -Name $svc -StartupType Disabled -ErrorAction SilentlyContinue
+          }
+
+      - name: Configurar RDP Codec de Video (H264) e Audio
+        run: |
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0 -Force
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 0 -Force
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "SecurityLayer" -Value 0 -Force
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "fDisableAudioCapture" -Value 0 -Force
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "fDisablePNPRedir" -Value 0 -Force
+
+          # Ativa compressao de video H.264/AVC para destravar TikTok e videos
+          $tsPolicy = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services"
+          New-Item -Path $tsPolicy -Force | Out-Null
+          Set-ItemProperty -Path $tsPolicy -Name "bEnumerateHWBeforeSW" -Value 1 -Force
+          Set-ItemProperty -Path $tsPolicy -Name "fEnableVirtualizedGraphics" -Value 1 -Force
+          Set-ItemProperty -Path $tsPolicy -Name "AVC444ModePreferred" -Value 1 -Force
+          Set-ItemProperty -Path $tsPolicy -Name "AVCHardwareEncodePreferred" -Value 1 -Force
+          Set-ItemProperty -Path $tsPolicy -Name "fEnableFrameRateLimit" -Value 0 -Force
+
+          netsh advfirewall firewall delete rule name="RDP-Tailscale" 2>$null
+          netsh advfirewall firewall delete rule name="RDP-Tailscale-UDP" 2>$null
+          netsh advfirewall firewall add rule name="RDP-Tailscale" dir=in action=allow protocol=TCP localport=3389
+          netsh advfirewall firewall add rule name="RDP-Tailscale-UDP" dir=in action=allow protocol=UDP localport=3389
+          Restart-Service -Name TermService -Force
+
+      - name: Instalar Chrome Otimizado
+        run: |
+          choco install googlechrome -y --no-progress --ignore-checksums
+
+          # Cria atalho do Chrome na Area de Trabalho Publica sem aceleracao de GPU defeituosa
+          $WshShell = New-Object -comObject WScript.Shell
+          $Shortcut = $WshShell.CreateShortcut("C:\Users\Public\Desktop\Chrome Rapido.lnk")
+          $Shortcut.TargetPath = "C:\Program Files\Google\Chrome\Application\chrome.exe"
+          $Shortcut.Arguments = "--disable-gpu --disable-software-rasterizer --disable-dev-shm-usage --no-first-run"
+          $Shortcut.Save()
+
+      - name: Criar Usuario RDP
+        run: |
+          $charSet = @{
+            Upper   = [char[]](65..90)
+            Lower   = [char[]](97..122)
+            Number  = [char[]](48..57)
+            Special = ([char[]](33..47) + [char[]](58..64) + [char[]](91..96) + [char[]](123..126))
+          }
+          $rawPassword = @()
+          $rawPassword += $charSet.Upper | Get-Random -Count 4
+          $rawPassword += $charSet.Lower | Get-Random -Count 4
+          $rawPassword += $charSet.Number | Get-Random -Count 4
+          $rawPassword += $charSet.Special | Get-Random -Count 4
+          $password = -join ($rawPassword | Sort-Object { Get-Random })
+
+          $securePass = ConvertTo-SecureString $password -AsPlainText -Force
+          New-LocalUser -Name "runneradmin_rdp" -Password $securePass -FullName "RDP User" -AccountNeverExpires
+          Add-LocalGroupMember -Group "Administrators" -Member "runneradmin_rdp"
+
+          Write-Output "========================================="
+          Write-Output "Usuario: runneradmin_rdp"
+          Write-Output "Senha: $password"
+          Write-Output "========================================="
+
+      - name: Conectar ao Tailscale
+        env:
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+        run: |
+          choco install tailscale -y --no-progress --ignore-checksums
+          $env:Path += ";C:\Program Files\Tailscale"
+          Start-Service -Name Tailscale -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 3
+
+          tailscale up --authkey="$env:TS_AUTHKEY" --hostname="github-rdp-win" --unattended
+          $tsIP = tailscale ip -4
+          Write-Output "========================================="
+          Write-Output "IP do Tailscale: $tsIP"
+          Write-Output "========================================="
+
+      - name: Manter VM Ativa
+        run: |
+          Write-Output "VM pronta! Use o atalho 'Chrome Rapido' na area de trabalho."
+          Start-Sleep -Seconds 20500
